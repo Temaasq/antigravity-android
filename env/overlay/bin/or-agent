@@ -1,0 +1,309 @@
+#!/data/user/0/com.agy/files/usr/bin/python3
+"""or-agent — Автономный консольный AI-агент на базе OpenRouter (0% расхода кредитов Antigravity)."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+DEFAULT_MODEL = "nvidia/nemotron-3-ultra-550b-a55b:free"
+API_URL = "https://openrouter.ai/api/v1/chat/completions"
+
+C_RESET = "\033[0m"
+C_CYAN = "\033[36m"
+C_GREEN = "\033[32m"
+C_YELLOW = "\033[33m"
+C_RED = "\033[31m"
+C_GRAY = "\033[90m"
+C_BOLD = "\033[1m"
+
+
+def get_api_key() -> str:
+    key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if not key:
+        p = Path.home() / ".config" / "openrouter" / "key.txt"
+        if p.is_file():
+            key = p.read_text(encoding="utf-8").strip()
+    return key
+
+
+TOOLS_SPEC = [
+    {
+        "type": "function",
+        "function": {
+            "name": "list_dir",
+            "description": "Показать список файлов и папок в директории.",
+            "parameters": {
+                "type": "object",
+                "properties": {"path": {"type": "string", "description": "Путь к папке"}},
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "read_file",
+            "description": "Прочитать содержимое файла с номерами строк.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "start_line": {"type": "integer", "description": "Начальная строка (1-based)"},
+                    "end_line": {"type": "integer", "description": "Конечная строка (1-based)"},
+                },
+                "required": ["path"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "write_file",
+            "description": "Создать новый файл или полностью перезаписать существующий.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["path", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "replace_in_file",
+            "description": "Заменить точный фрагмент текста в файле.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "old_text": {"type": "string"},
+                    "new_text": {"type": "string"},
+                },
+                "required": ["path", "old_text", "new_text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_command",
+            "description": "Выполнить shell-команду в текущей рабочей директории.",
+            "parameters": {
+                "type": "object",
+                "properties": {"command": {"type": "string"}},
+                "required": ["command"],
+            },
+        },
+    },
+]
+
+
+def exec_tool(name: str, args: dict, cwd: Path) -> str:
+    try:
+        if name == "list_dir":
+            p = (cwd / args.get("path", ".")).resolve()
+            if not p.is_dir():
+                return f"Ошибка: папка не найдена: {p}"
+            entries = sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
+            lines = [f"{'[DIR] ' if e.is_dir() else '      '}{e.name}" for e in entries[:200]]
+            return "\n".join(lines) or "(пусто)"
+
+        if name == "read_file":
+            p = (cwd / args["path"]).resolve()
+            if not p.is_file():
+                return f"Ошибка: файл не найден: {p}"
+            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+            start = max(1, int(args.get("start_line") or 1))
+            end = min(len(lines), int(args.get("end_line") or min(len(lines), start + 249)))
+            out = [f"{i}: {lines[i - 1]}" for i in range(start, end + 1)]
+            return f"Файл {p} (строки {start}-{end} из {len(lines)}):\n" + "\n".join(out)
+
+        if name == "write_file":
+            p = (cwd / args["path"]).resolve()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(args["content"], encoding="utf-8")
+            return f"OK: записан файл {p} ({len(args['content'])} байт)"
+
+        if name == "replace_in_file":
+            p = (cwd / args["path"]).resolve()
+            if not p.is_file():
+                return f"Ошибка: файл не найден: {p}"
+            text = p.read_text(encoding="utf-8")
+            old = args["old_text"]
+            count = text.count(old)
+            if count == 0:
+                return "Ошибка: фрагмент old_text не найден в файле."
+            if count > 1:
+                return f"Ошибка: фрагмент old_text найден {count} раз (уточните контекст)."
+            p.write_text(text.replace(old, args["new_text"], 1), encoding="utf-8")
+            return f"OK: файл {p} обновлён."
+
+        if name == "run_command":
+            cmd = args["command"]
+            proc = subprocess.run(
+                ["bash", "-c", cmd],
+                cwd=str(cwd),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=120,
+            )
+            out = proc.stdout or ""
+            if len(out) > 12000:
+                out = out[:4000] + "\n... [обрезано] ...\n" + out[-6000:]
+            return f"Exit code: {proc.returncode}\n{out}"
+
+        return f"Неизвестный инструмент: {name}"
+    except Exception as exc:
+        return f"Исключение инструмента {name}: {exc}"
+
+
+def call_openrouter(api_key: str, model: str, messages: list[dict]) -> dict:
+    payload = {
+        "model": model,
+        "messages": messages,
+        "tools": TOOLS_SPEC,
+        "tool_choice": "auto",
+        "temperature": 0.3,
+    }
+    req = urllib.request.Request(
+        API_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "HTTP-Referer": "https://antigravity.google",
+            "X-Title": "Antigravity OR-Agent",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=180) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def build_system_prompt(cwd: Path) -> str:
+    extra = ""
+    stages = Path("/data/user/0/com.agy/files/.gemini/antigravity-app/brain/89a76d63-4006-43a4-b366-7ccc38f8b526/dev_stages.md")
+    if stages.is_file():
+        extra += "\n\nТекущий трекер этапов разработки (dev_stages.md):\n" + stages.read_text(encoding="utf-8")
+    return (
+        "Ты автономный инженер-программист на Android (ARM64) внутри Antigravity.\n"
+        f"Рабочая директория: {cwd}\n"
+        "Общайся с пользователем на русском языке. Перед правкой файлов читай их с помощью read_file, "
+        "после правок запускай тесты через run_command и не выдумывай непроверенных результатов."
+        + extra
+    )
+
+
+def main() -> int:
+    api_key = get_api_key()
+    if not api_key:
+        print(f"{C_RED}Ошибка: не найден OPENROUTER_API_KEY (~/.config/openrouter/key.txt){C_RESET}")
+        return 1
+
+    cwd = Path(os.getcwd()).resolve()
+    model = os.environ.get("OR_MODEL", DEFAULT_MODEL)
+    messages: list[dict] = [{"role": "system", "content": build_system_prompt(cwd)}]
+
+    print(f"{C_CYAN}{C_BOLD}=== OR-Agent (OpenRouter CLI) ==={C_RESET}")
+    print(f"{C_GRAY}Модель: {model} | Папка: {cwd}{C_RESET}")
+    print(f"{C_GRAY}Команды: /model <id>, /models, /clear, /exit{C_RESET}\n")
+
+    if len(sys.argv) > 1:
+        initial_prompt = " ".join(sys.argv[1:])
+        pending_inputs = [initial_prompt]
+        one_shot = True
+    else:
+        pending_inputs = []
+        one_shot = False
+
+    while True:
+        if pending_inputs:
+            user_text = pending_inputs.pop(0)
+            print(f"{C_GREEN}Вы > {C_RESET}{user_text}")
+        else:
+            try:
+                user_text = input(f"{C_GREEN}Вы > {C_RESET}").strip()
+            except (EOFError, KeyboardInterrupt):
+                print("\nВыход.")
+                break
+
+        if not user_text:
+            continue
+        if user_text in ("/exit", "/quit"):
+            break
+        if user_text == "/clear":
+            messages = [{"role": "system", "content": build_system_prompt(cwd)}]
+            print(f"{C_YELLOW}Контекст очищен.{C_RESET}")
+            continue
+        if user_text == "/models":
+            print(
+                f"{C_YELLOW}Бесплатные модели:\n"
+                "  - nvidia/nemotron-3-ultra-550b-a55b:free (рекомендуется)\n"
+                "  - nvidia/nemotron-3.5-lightning:free\n"
+                "  - google/gemma-4-31b-it:free\n"
+                f"  - liquid/lfm-3-1.7b:free{C_RESET}"
+            )
+            continue
+        if user_text.startswith("/model "):
+            model = user_text.split(None, 1)[1].strip()
+            print(f"{C_YELLOW}Переключено на модель: {model}{C_RESET}")
+            continue
+
+        messages.append({"role": "user", "content": user_text})
+
+        for _step in range(25):
+            try:
+                print(f"{C_GRAY}[OpenRouter думает...]{C_RESET}", flush=True)
+                data = call_openrouter(api_key, model, messages)
+            except urllib.error.HTTPError as e:
+                print(f"{C_RED}HTTP ошибка {e.code}: {e.read().decode('utf-8', errors='replace')}{C_RESET}")
+                break
+            except Exception as e:
+                print(f"{C_RED}Ошибка сети: {e}{C_RESET}")
+                break
+
+            msg = data.get("choices", [{}])[0].get("message", {})
+            messages.append(msg)
+
+            tool_calls = msg.get("tool_calls") or []
+            if not tool_calls:
+                print(f"\n{C_CYAN}ИИ > {C_RESET}{msg.get('content', '')}\n")
+                break
+
+            if msg.get("content"):
+                print(f"{C_GRAY}{msg['content']}{C_RESET}")
+
+            for tc in tool_calls:
+                fn = tc.get("function", {})
+                fn_name = fn.get("name", "")
+                try:
+                    fn_args = json.loads(fn.get("arguments") or "{}")
+                except json.JSONDecodeError:
+                    fn_args = {}
+                print(f"{C_YELLOW}  ⚙ {fn_name}({json.dumps(fn_args, ensure_ascii=False)[:120]}){C_RESET}")
+                result = exec_tool(fn_name, fn_args, cwd)
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": tc.get("id", ""),
+                    "name": fn_name,
+                    "content": result,
+                })
+
+        if one_shot:
+            break
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

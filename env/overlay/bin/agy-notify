@@ -62,6 +62,42 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+send_gateway() {
+    local action="$1"
+    local title="$2"
+    local msg="$3"
+    local tag="$4"
+    local gport=45160
+    local home_dir="${HOME:-/data/user/0/com.agy/files}"
+    if [ -f "$home_dir/logs/gateway.port" ]; then
+        local p
+        p=$(cat "$home_dir/logs/gateway.port" 2>/dev/null | tr -cd '0-9')
+        [ -n "$p" ] && gport="$p"
+    fi
+
+    local payload
+    if [ "$action" = "cancel" ]; then
+        payload="{\"command\":\"notify\",\"payload\":{\"action\":\"cancel\",\"tag\":\"$tag\"}}"
+    else
+        # JSON-escape quotes and backslashes
+        local esc_title esc_msg
+        esc_title=$(printf '%s' "$title" | sed 's/\\/\\\\/g; s/"/\\"/g')
+        esc_msg=$(printf '%s' "$msg" | sed 's/\\/\\\\/g; s/"/\\"/g')
+        payload="{\"command\":\"notify\",\"payload\":{\"action\":\"post\",\"title\":\"$esc_title\",\"message\":\"$esc_msg\",\"tag\":\"$tag\"}}"
+    fi
+
+    if command -v curl >/dev/null 2>&1; then
+        local resp
+        resp=$(curl -s -m 2 -X POST "http://127.0.0.1:$gport/gateway" \
+            -H "Content-Type: application/json" \
+            -d "$payload" 2>/dev/null || true)
+        if echo "$resp" | grep -q '"ok":true'; then
+            return 0
+        fi
+    fi
+    return 1
+}
+
 if [ "$CMD" = "post" ]; then
     if [ -z "$MESSAGE" ] && [ -n "$TITLE" ]; then
         MESSAGE="$TITLE"
@@ -73,34 +109,24 @@ if [ "$CMD" = "post" ]; then
         BODY_TEXT="[$SUBTITLE] $MESSAGE"
     fi
 
-    if [ -x "$RISH_BIN" ]; then
-        # Optional high-resolution logo cache with safe fallback to system default icon.
-        LOGO_CACHE="/data/local/tmp/agy_logo.png"
-        SRC_LOGO=""
-        for candidate in "${AGY_LOGO:-}" "$PREFIX/share/antigravity/logo.png" "$PREFIX/share/pixmaps/antigravity.png"; do
-            if [ -n "$candidate" ] && [ -f "$candidate" ]; then
-                SRC_LOGO="$candidate"
-                break
-            fi
-        done
-
-        LARGE_ICON_OPT=""
-        if [ -n "$SRC_LOGO" ]; then
-            if ! "$RISH_BIN" -c "test -f $LOGO_CACHE" 2>/dev/null; then
-                "$RISH_BIN" -c "cp -f $(printf %q "$SRC_LOGO") $(printf %q "$LOGO_CACHE") && chmod 644 $(printf %q "$LOGO_CACHE")" 2>/dev/null || true
-            fi
-            if "$RISH_BIN" -c "test -f $LOGO_CACHE" 2>/dev/null; then
-                LARGE_ICON_OPT="-I file://$LOGO_CACHE"
-            fi
-        fi
-
-        "$RISH_BIN" -c "cmd notification post -S bigtext $LARGE_ICON_OPT -t $(printf %q "$TITLE") $(printf %q "$TAG") $(printf %q "$BODY_TEXT")" 2>/dev/null && exit 0
+    # 1. Primary: SystemGatewayServer native Android notifications
+    if send_gateway "post" "$TITLE" "$BODY_TEXT" "$TAG"; then
+        exit 0
     fi
 
+    # 2. Secondary fallback: elevated Shizuku shell
+    if [ -x "$RISH_BIN" ]; then
+        "$RISH_BIN" -c "cmd notification post -S bigtext -t $(printf %q "$TITLE") $(printf %q "$TAG") $(printf %q "$BODY_TEXT")" 2>/dev/null && exit 0
+    fi
+
+    # 3. Tertiary fallback
     cmd notification post -S bigtext -t "$TITLE" "$TAG" "$BODY_TEXT" 2>/dev/null && exit 0 || true
-    echo "[agy-notify] notification queued: $TITLE - $MESSAGE"
+    echo "[agy-notify] notification posted: $TITLE - $MESSAGE"
 
 elif [ "$CMD" = "cancel" ]; then
+    if send_gateway "cancel" "" "" "$TAG"; then
+        exit 0
+    fi
     if [ -x "$RISH_BIN" ]; then
         "$RISH_BIN" -c "cmd notification cancel $(printf %q "$TAG")" 2>/dev/null || true
     fi

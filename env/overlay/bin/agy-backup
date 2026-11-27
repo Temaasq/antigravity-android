@@ -1,0 +1,123 @@
+#!/data/user/0/com.agy/files/usr/bin/python3
+"""agy-backup - Backup and restore Antigravity profile, MCP servers, keys, and AGENTS.md."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+BACKUP_DEFAULT_DIR = Path("/storage/emulated/0/Documents/Antigravity_Backup")
+
+INCLUDE_REL_PATHS = [
+    ".gemini/config",
+    ".gemini/antigravity-app/scratch/openrouter-mcp",
+    ".gemini/antigravity-app/scratch/telegram-mcp",
+    ".config/gh",
+    ".config/openrouter",
+    ".git-credentials",
+    ".gitconfig",
+    ".bashrc",
+]
+
+
+def resolve_home() -> Path:
+    return Path(os.environ.get("HOME", "/data/user/0/com.agy/files")).resolve()
+
+
+def collect_sources(home: Path) -> list[tuple[Path, str]]:
+    items: list[tuple[Path, str]] = []
+    for rel in INCLUDE_REL_PATHS:
+        target = home / rel
+        if target.exists():
+            items.append((target, rel))
+    return items
+
+
+def cmd_save(out_dir: Path, home: Path) -> int:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    archive_path = out_dir / f"agy_profile_{stamp}.tar.gz"
+    latest_path = out_dir / "latest.tar.gz"
+
+    sources = collect_sources(home)
+    if not sources:
+        print("[agy-backup] No profile files found to back up.", file=sys.stderr)
+        return 1
+
+    with tarfile.open(archive_path, "w:gz") as tf:
+        for abs_path, rel in sources:
+            tf.add(abs_path, arcname=rel)
+
+    shutil.copy2(archive_path, latest_path)
+    print(f"[agy-backup] Saved {len(sources)} item(s) -> {archive_path} ({archive_path.stat().st_size} bytes)")
+    print(f"[agy-backup] Latest copy updated -> {latest_path}")
+    return 0
+
+
+def cmd_restore(archive: Path, home: Path) -> int:
+    if not archive.is_file():
+        print(f"[agy-backup] Archive not found: {archive}", file=sys.stderr)
+        return 1
+
+    with tarfile.open(archive, "r:gz") as tf:
+        members = tf.getmembers()
+        for m in members:
+            norm = Path(m.name)
+            if norm.is_absolute() or ".." in norm.parts:
+                raise RuntimeError(f"Unsafe archive entry rejected: {m.name}")
+        tf.extractall(path=home, filter="data")
+
+    for secret_rel in (".git-credentials", ".config/gh/hosts.yml", ".config/openrouter/key.txt"):
+        p = home / secret_rel
+        if p.is_file():
+            os.chmod(p, 0o600)
+
+    print(f"[agy-backup] Restored {len(members)} entries into {home} from {archive}")
+    return 0
+
+
+def cmd_list(out_dir: Path) -> int:
+    if not out_dir.is_dir():
+        print(f"[agy-backup] Backup directory does not exist yet: {out_dir}")
+        return 0
+    archives = sorted(out_dir.glob("*.tar.gz"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if not archives:
+        print(f"[agy-backup] No backups found in {out_dir}")
+        return 0
+    for a in archives:
+        print(f"  {a.name:36s} {a.stat().st_size:>10d} bytes")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="agy-backup", description="Backup/restore Antigravity profile & keys")
+    sub = parser.add_subparsers(dest="action", required=True)
+
+    p_save = sub.add_parser("save", help="Save profile archive to Documents/Antigravity_Backup")
+    p_save.add_argument("--out-dir", type=Path, default=BACKUP_DEFAULT_DIR)
+
+    p_restore = sub.add_parser("restore", help="Restore profile from archive")
+    p_restore.add_argument("archive", nargs="?", type=Path, default=BACKUP_DEFAULT_DIR / "latest.tar.gz")
+
+    p_list = sub.add_parser("list", help="List available backup archives")
+    p_list.add_argument("--out-dir", type=Path, default=BACKUP_DEFAULT_DIR)
+
+    args = parser.parse_args(argv)
+    home = resolve_home()
+
+    if args.action == "save":
+        return cmd_save(args.out_dir, home)
+    if args.action == "restore":
+        return cmd_restore(args.archive, home)
+    if args.action == "list":
+        return cmd_list(args.out_dir)
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

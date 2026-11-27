@@ -1,1 +1,14 @@
-tlx environment
+
+   ___         _   _                  _ _         
+  / _ \       | | (_)                (_) |        
+ / /_\ \ _ __ | |_ _  __ _ _ __ __ ___   _| |_ _   _ 
+ |  _  || '_ \| __| |/ _` | '__/ _` \ \ / / | __| | | |
+ | | | || | | | |_| | (_| | | | (_| |\ V /| | |_| |_| |
+ \_| |_/|_| |_|\__|_|\__, |_|  \__,_| \_/ |_|\__|\__, |
+                      __/ |                        __/ |
+                     |___/                        |___/ 
+  🚀 Antigravity Android (Temaasq Edition)
+  🤖 OpenRouter AI CLI: or-agy / or-agent
+  📦 Package Manager:   pkg install <name>
+  💾 Backup:            agy-backup
+  🔔 Notifications:     agy-notify post -t "Title" -m "Msg"

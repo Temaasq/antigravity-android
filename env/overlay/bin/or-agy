@@ -1,0 +1,3 @@
+#!/data/user/0/com.agy/files/usr/bin/bash
+cd /data/user/0/com.agy/files/.gemini/antigravity-app/scratch/antigravity-android
+exec or-agent "$@"
