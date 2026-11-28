@@ -32,4 +32,29 @@
 
   document.documentElement.style.colorScheme = theme;
   document.documentElement.classList.add(theme);
+
+  function applyPalette(name) {
+    var cls = ['theme-oled', 'theme-cyberpunk', 'theme-nord', 'theme-classic'];
+    for (var i = 0; i < cls.length; i++) {
+      document.documentElement.classList.remove(cls[i]);
+    }
+    if (name && cls.indexOf('theme-' + name) !== -1) {
+      document.documentElement.classList.add('theme-' + name);
+    }
+  }
+
+  try {
+    var savedPalette = localStorage.getItem('ag_color_palette');
+    if (savedPalette && theme === 'dark') {
+      applyPalette(savedPalette);
+    }
+  } catch (e) {}
+
+  window.setAgyPalette = function (name) {
+    try {
+      if (name) localStorage.setItem('ag_color_palette', name);
+      else localStorage.removeItem('ag_color_palette');
+    } catch (e) {}
+    applyPalette(name);
+  };
 })();

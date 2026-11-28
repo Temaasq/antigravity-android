@@ -67,38 +67,37 @@ public final class CoreServerService extends Service {
             try {
                 // Give runtime environment a brief moment to stabilize
                 Thread.sleep(1500);
-                File daemonBin = new File(getFilesDir(), "usr/bin/agy-daemon");
-                if (daemonBin.canExecute()) {
-                    Log.i(TAG, "Starting autonomous background daemon...");
-                    ProcessBuilder pb = new ProcessBuilder(daemonBin.getAbsolutePath(), "start");
-                    pb.directory(getFilesDir());
-                    pb.environment().put("PATH", getFilesDir().getAbsolutePath() + "/usr/bin:" + System.getenv("PATH"));
-                    pb.environment().put("HOME", getFilesDir().getAbsolutePath());
-                    pb.start();
-                }
+                runUsrBinCommand("agy-daemon", "start", false);
+                runUsrBinCommand("agy-llm-bridge", "start", false);
             } catch (Exception e) {
-                Log.w(TAG, "Failed to start agy-daemon: " + e.getMessage());
+                Log.w(TAG, "Failed to start background tools: " + e.getMessage());
             }
         }, "AgyDaemonStarter").start();
     }
 
     private void stopBackgroundDaemon() {
+        runUsrBinCommand("agy-llm-bridge", "stop", true);
+        runUsrBinCommand("agy-daemon", "stop", true);
+    }
+
+    private void runUsrBinCommand(String binName, String action, boolean wait) {
         try {
-            File daemonBin = new File(getFilesDir(), "usr/bin/agy-daemon");
-            if (daemonBin.canExecute()) {
-                Log.i(TAG, "Stopping autonomous background daemon...");
-                ProcessBuilder pb = new ProcessBuilder(daemonBin.getAbsolutePath(), "stop");
-                pb.directory(getFilesDir());
-                pb.environment().put("PATH", getFilesDir().getAbsolutePath() + "/usr/bin:" + System.getenv("PATH"));
-                pb.environment().put("HOME", getFilesDir().getAbsolutePath());
-                Process p = pb.start();
-                if (!p.waitFor(1500, TimeUnit.MILLISECONDS)) {
-                    Log.w(TAG, "agy-daemon stop timed out after 1500ms; destroying forcibly");
-                    p.destroyForcibly();
-                }
+            File binFile = new File(getFilesDir(), "usr/bin/" + binName);
+            if (!binFile.canExecute()) {
+                return;
+            }
+            Log.i(TAG, "Running " + binName + " " + action + "...");
+            ProcessBuilder pb = new ProcessBuilder(binFile.getAbsolutePath(), action);
+            pb.directory(getFilesDir());
+            pb.environment().put("PATH", getFilesDir().getAbsolutePath() + "/usr/bin:" + System.getenv("PATH"));
+            pb.environment().put("HOME", getFilesDir().getAbsolutePath());
+            Process p = pb.start();
+            if (wait && !p.waitFor(1500, TimeUnit.MILLISECONDS)) {
+                Log.w(TAG, binName + " " + action + " timed out after 1500ms; destroying forcibly");
+                p.destroyForcibly();
             }
         } catch (Exception e) {
-            Log.w(TAG, "Failed to stop agy-daemon: " + e.getMessage());
+            Log.w(TAG, "Failed to run " + binName + " " + action + ": " + e.getMessage());
         }
     }
 
